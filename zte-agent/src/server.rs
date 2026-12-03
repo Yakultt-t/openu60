@@ -455,6 +455,9 @@ pub fn route(method: &Method, path: &str, state: &AppState, body: &[u8]) -> (u16
         (&Method::Get, "/api/modem/voice-unlock") => crate::voice_unlock::get(state),
         (&Method::Put, "/api/modem/voice-unlock") => crate::voice_unlock::set(state, body),
         (&Method::Get, "/api/modem/voice-unlock/log") => crate::voice_unlock::log(state),
+        // Diagnostics — status + debug panels (app and web-admin)
+        (&Method::Get, "/api/diag/status") => crate::diag_status::status(state),
+        (&Method::Post, "/api/diag/log") => crate::diag_status::log(state, body),
         (&Method::Get, "/api/system/time") => crate::clock::get(),
         (&Method::Put, "/api/system/time") => crate::clock::set(body),
         (&Method::Get, "/api/system/timezones") => crate::clock::zones(),

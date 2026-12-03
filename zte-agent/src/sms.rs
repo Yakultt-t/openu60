@@ -86,17 +86,26 @@ pub(crate) fn clean_numbers(raw: &str) -> Option<String> {
 }
 
 /// Sends one `zte_libwms_send_sms` request the way the firmware wants it: cleaned number(s),
-/// then `number` and `message_body` encrypted with a session key registered just before.
-/// Every sender in the agent goes through here (the app's messages, SMS forwarding): the
-/// firmware refuses a request whose fields are not encrypted with its current key.
+/// then — only on firmware that uses field encryption — `number` and `message_body` encrypted
+/// with a session key registered just before. Every sender in the agent goes through here
+/// (the app's messages, SMS forwarding).
+///
+/// The STD_PL international firmware refuses a request whose fields are not AES-GCM-encrypted
+/// with its current session key. Other variants (国行/B31) have no such scheme and expect the
+/// plain factory format — number in the clear, `message_body` as UCS-2 hex, `encode_type`
+/// set — and reject an encrypted payload; that is why a B31 can receive SMS (reads pass plain
+/// hex through) but, before this, could not send. `field_encryption_available()` probes the
+/// firmware once and picks the path.
 pub(crate) fn send_request(mut parsed: Value) -> Result<Value, SendError> {
     if let Some(raw) = parsed["number"].as_str() {
         parsed["number"] = Value::String(clean_numbers(raw).ok_or(SendError::BadNumber)?);
     }
-    // Always register a fresh key right before sending so the firmware decrypts with the
-    // key we encrypt with, even if a browser session changed it meanwhile.
-    crate::sms_crypto::rekey().map_err(|e| SendError::Firmware(format!("sms key: {e}")))?;
-    crate::sms_crypto::encrypt_send_request(&mut parsed).map_err(|e| SendError::Firmware(format!("sms encrypt: {e}")))?;
+    if crate::sms_crypto::field_encryption_available() {
+        // Register a fresh key right before sending so the firmware decrypts with the key we
+        // encrypt with, even if a browser session changed it meanwhile.
+        crate::sms_crypto::rekey().map_err(|e| SendError::Firmware(format!("sms key: {e}")))?;
+        crate::sms_crypto::encrypt_send_request(&mut parsed).map_err(|e| SendError::Firmware(format!("sms encrypt: {e}")))?;
+    }
     ubus::call("zwrt_wms", "zte_libwms_send_sms", Some(&parsed.to_string())).map_err(SendError::Firmware)
 }
 

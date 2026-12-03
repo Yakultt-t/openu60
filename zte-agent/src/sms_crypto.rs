@@ -114,6 +114,38 @@ fn ensure_key() -> Result<[u8; 32], String> {
     current_key().ok_or_else(|| "no key after rekey".to_string())
 }
 
+/// Caches whether this firmware uses the STD field-encryption scheme.
+static FIELD_ENC: OnceLock<Mutex<Option<bool>>> = OnceLock::new();
+
+/// Whether the firmware encrypts SMS `number`/`content` with a session key (the STD_PL
+/// international firmware) or takes them in the clear (the 国行/B31 and other variants whose
+/// web UI has no `web_crt_get`/`web_http_enstr_set`). Probed once through the read-only
+/// `web_crt_get` and cached: a returned certificate means the scheme is present; its absence
+/// means plain fields. Encrypting for a firmware that does not expect it makes
+/// `zte_libwms_send_sms` reject the message — which is why a B31 could receive SMS (reads
+/// already pass plain UCS-2 hex through untouched) yet fail to send them.
+pub fn field_encryption_available() -> bool {
+    let cell = FIELD_ENC.get_or_init(|| Mutex::new(None));
+    let mut guard = cell.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(v) = *guard {
+        return v;
+    }
+    let present = match ubus::call("zwrt_web", "web_crt_get", Some("{}")) {
+        Ok(crt) => crt["result"]
+            .as_str()
+            .or_else(|| crt["crt"].as_str())
+            .map(|s| s.contains("BEGIN"))
+            .unwrap_or(false),
+        Err(_) => false,
+    };
+    eprintln!(
+        "[sms-crypto] field encryption {}",
+        if present { "available (STD firmware, encrypting sends)" } else { "absent (plain factory-format sends)" }
+    );
+    *guard = Some(present);
+    present
+}
+
 /// Decrypt one field. `Ok(None)` means the value was not encrypted (plain text passthrough).
 pub fn decrypt_field(value: &str) -> Result<Option<String>, String> {
     if value.is_empty() {

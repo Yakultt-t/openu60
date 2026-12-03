@@ -19,6 +19,7 @@ import {
   Moon,
   Waypoints,
   Globe,
+  Activity,
 } from 'lucide-react'
 import { clearToken, setUnauthorizedHandler } from '../lib/api'
 import { setTheme, getTheme } from '../lib/theme'
@@ -37,6 +38,7 @@ const NAV = [
   { to: '/tools', label: '工具箱', icon: <Wrench size={17} /> },
   { to: '/mihomo', label: 'Mihomo', icon: <Waypoints size={17} /> },
   { to: '/tailscale', label: 'Tailscale', icon: <Globe size={17} /> },
+  { to: '/diag', label: '诊断', icon: <Activity size={17} /> },
 ]
 
 export default function Layout() {

@@ -17,6 +17,7 @@ import DevicePage from './pages/Device'
 import ToolsPage from './pages/Tools'
 import MihomoPage from './pages/Mihomo'
 import TailscalePage from './pages/Tailscale'
+import DiagnosticsPage from './pages/Diagnostics'
 
 function RequireAuth({ children }: { children: React.ReactElement }) {
   const location = useLocation()
@@ -52,6 +53,7 @@ export default function App() {
           <Route path="tools" element={<ToolsPage />} />
           <Route path="mihomo" element={<MihomoPage />} />
           <Route path="tailscale" element={<TailscalePage />} />
+          <Route path="diag" element={<DiagnosticsPage />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

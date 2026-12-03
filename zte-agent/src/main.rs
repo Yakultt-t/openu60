@@ -45,6 +45,8 @@ mod telephony;
 mod tunnel;
 mod ubus;
 mod usb;
+mod variant;
+mod diag_status;
 mod voice_bridge;
 mod wifi;
 mod watch_link;
