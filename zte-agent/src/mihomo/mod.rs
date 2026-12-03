@@ -938,10 +938,30 @@ impl MihomoManager {
         };
 
         if settings.safe_mode || Path::new(config::SAFE_MODE_PATH).exists() {
-            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if inner.settings.desired_running {
-                inner.settings.desired_running = false;
-                let _ = config::save(&inner.settings);
+            {
+                let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if inner.settings.desired_running {
+                    inner.settings.desired_running = false;
+                    let _ = config::save(&inner.settings);
+                }
+            }
+            // Safe mode keeps mihomo off, but a transparent setup that crashed
+            // (or an agent that was killed mid-install) can leave the LAN
+            // black-holed behind fake-ip DNS / REDIRECT rules / a TUN device.
+            // Every other boot branch clears this via stop_orphan; this early
+            // return must do the same, or the network never recovers on its own
+            // (only a manual "紧急恢复网络"). Clear unconditionally rather than by
+            // last_effective_mode, which may be unset after a crash.
+            let snap = self.settings_snapshot();
+            let lans = network::lan_from_settings(&snap);
+            if network::dns_override_active() {
+                let _ = network::disable_dns();
+            }
+            if network::redirect_rules_present(&lans) {
+                network::cleanup_redirect(&lans);
+            }
+            if network::tun_exists() {
+                network::cleanup_tun(None, None);
             }
             return;
         }
