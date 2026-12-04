@@ -9,9 +9,11 @@
 //!   openu60-installer install [--new-password]
 //!   openu60-installer uninstall
 //!   openu60-installer usb-normal [gateway]   leave debug mode (USB network sharing works again)
+//!   openu60-installer diag            read-only diagnostics report (no internet / no calls)
 
 mod adb;
 mod backup;
+mod diag;
 mod ui;
 mod voice_test;
 mod web;
@@ -42,8 +44,9 @@ fn main() {
         "install" => with_adb(|a| install(&a, args.iter().any(|x| x == "--new-password"), false)),
         "uninstall" => with_adb(|a| uninstall(&a, false)),
         "usb-normal" => usb_normal(args.get(1).map(String::as_str)),
+        "diag" => with_adb(|a| diag::collect(&a)),
         "-h" | "--help" | "help" => {
-            println!("用法：openu60-installer [enable-adb [路由器地址] | status | backup [目录] | backup-full [目录] | install [--new-password] | uninstall | usb-normal [路由器地址]]");
+            println!("用法：openu60-installer [enable-adb [路由器地址] | status | backup [目录] | backup-full [目录] | install [--new-password] | uninstall | usb-normal [路由器地址] | diag]");
             Ok(())
         }
         other => Err(format!("不认识的命令：{other}（用 --help 看用法）")),
@@ -66,6 +69,7 @@ fn menu() {
         println!("  6. 卸载 OpenU60");
         println!("  7. 关闭调试模式（恢复 USB 共享网络，iPhone 用 USB 线上网要用）");
         println!("  8. 国行机通话解锁（实验，测试用）");
+        println!("  9. 收集诊断信息（上不了网、打不了电话时用：存成文件发给作者）");
         println!("  0. 退出");
         let choice = ui::prompt("请输入数字后回车：");
         let r = match choice.as_str() {
@@ -77,9 +81,10 @@ fn menu() {
             "6" => with_adb(|a| uninstall(&a, true)),
             "7" => usb_normal(None),
             "8" => with_adb(|a| voice_test::menu(&a)),
+            "9" => with_adb(|a| diag::collect(&a)),
             "0" | "q" | "" => return,
             _ => {
-                ui::warn("请输入 0–8 之间的数字");
+                ui::warn("请输入 0–9 之间的数字");
                 continue;
             }
         };

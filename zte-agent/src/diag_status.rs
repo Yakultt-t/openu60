@@ -46,6 +46,9 @@ pub fn status(_state: &AppState) -> (u16, Value) {
         "label": if dns_fallback { "已加公共备用 DNS" } else { "运营商 DNS" },
     });
 
+    // Mobile data: what the firmware reads for the switch and whether our guard blocks.
+    data["data_guard"] = crate::data_guard::status();
+
     // USB composition (best effort; the debug-mode switch is absent on locked firmware).
     if let Ok(usb) = crate::ubus::call("zwrt_bsp.usb", "list", Some("{}")) {
         data["usb"] = usb;

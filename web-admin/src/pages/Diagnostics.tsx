@@ -22,6 +22,7 @@ type Status = {
   sms: { encryption: string; label: string }
   ims: { registered: boolean | null; label: string }
   dns: { fallback_active: boolean; label: string }
+  data_guard?: { enable: number | null; armed: boolean | null; blocking: string | null; label: string }
   usb?: unknown
 }
 
@@ -33,7 +34,7 @@ function imsTone(registered: boolean | null): 'green' | 'red' | 'slate' {
   return 'slate'
 }
 
-const FILTERS = ['[ims]', '[dns]', '[mms]', '[sms']
+const FILTERS = ['[ims]', '[dns]', '[data-guard]', '[mms]', '[sms']
 
 export default function DiagnosticsPage() {
   const { data, error, loading, refresh } = usePolledData<Status>(
@@ -101,6 +102,16 @@ export default function DiagnosticsPage() {
                 </Badge>
               }
             />
+            {data.data_guard && (
+              <KV
+                k="上网 · 蜂窝流量拦截"
+                v={
+                  <Badge tone={data.data_guard.blocking ? 'red' : 'slate'}>
+                    {data.data_guard.label}
+                  </Badge>
+                }
+              />
+            )}
             <KV
               k="短信发送格式"
               v={
