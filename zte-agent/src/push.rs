@@ -12,6 +12,11 @@
 //! gateway (`ZTE_AGENT_PUSH_GATEWAY`, or the `OPENU60_PUSH_GATEWAY` set at build time; none by default): each
 //! request is signed with the router's tunnel identity and the gateway, which holds the APNs
 //! key, forwards it to Apple. `ZTE_AGENT_PUSH_VIA=gateway` forces the gateway even with a key.
+//!
+//! The setting may list several gateways, separated by commas or spaces. A router that cannot
+//! reach one of them (a server abroad that its network does not route to) uses the next: a
+//! check every few minutes picks the first one that answers, and a push that could not be
+//! handed to a gateway at all is sent through the next one right away.
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
@@ -41,11 +46,64 @@ const JWT_LIFETIME: u64 = 50 * 60;
 /// Push gateway baked in at build time (`OPENU60_PUSH_GATEWAY`); none in public builds.
 const DEFAULT_GATEWAY: Option<&str> = option_env!("OPENU60_PUSH_GATEWAY");
 
-pub(crate) fn gateway_url() -> Option<String> {
+/// How often the gateways are asked whether they answer, when there is more than one.
+const GATEWAY_CHECK: Duration = Duration::from_secs(300);
+
+/// The gateway setting as a list: one URL, or several separated by commas or spaces.
+pub(crate) fn parse_gateways(raw: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for url in raw.split(|c: char| c == ',' || c.is_whitespace()) {
+        if !url.is_empty() && url != "off" && !out.iter().any(|u| u == url) {
+            out.push(url.to_string());
+        }
+    }
+    out
+}
+
+pub(crate) fn gateway_urls() -> Vec<String> {
     match std::env::var("ZTE_AGENT_PUSH_GATEWAY") {
-        Ok(v) if v == "off" || v.is_empty() => None,
-        Ok(v) => Some(v),
-        Err(_) => DEFAULT_GATEWAY.filter(|s| !s.is_empty()).map(String::from),
+        Ok(v) => parse_gateways(&v),
+        Err(_) => parse_gateways(DEFAULT_GATEWAY.unwrap_or("")),
+    }
+}
+
+/// The first gateway of the setting. The watch link and the "router offline" heartbeat stay
+/// with this one: both keep state on the gateway, so they must not move between servers.
+pub(crate) fn gateway_url() -> Option<String> {
+    gateway_urls().into_iter().next()
+}
+
+/// Gateway indexes in the order to try them: the preferred one, then the rest in turn.
+pub(crate) fn gateway_order(count: usize, preferred: usize) -> Vec<usize> {
+    (0..count).map(|i| (preferred + i) % count.max(1)).collect()
+}
+
+/// `https://host/v1/push` -> `host`, for log lines.
+fn gateway_host(url: &str) -> &str {
+    url.trim_start_matches("https://").split('/').next().unwrap_or(url)
+}
+
+/// What one gateway did with a push.
+enum Handoff {
+    /// The gateway took the request; this is the final answer (Apple's, or its own refusal).
+    Done(Outcome),
+    /// The request never reached this gateway, or it answered that it cannot push at all:
+    /// nothing was sent, so the next gateway may be tried without risking a second copy.
+    NotTaken(String),
+    /// The request went out and no answer came back: it may have been delivered.
+    Unclear(String),
+}
+
+/// A gateway's own refusal (any answer but 200) as a hand-off result.
+fn gateway_refusal(http: u16, why: &str) -> Handoff {
+    let text = format!("push gateway {http} {why}");
+    if http >= 500 {
+        // Not configured for pushes, or broken: it forwarded nothing.
+        Handoff::NotTaken(text)
+    } else if http == 429 || why == "clock skew" {
+        Handoff::Done(Outcome::Retry(text))
+    } else {
+        Handoff::Done(Outcome::Rejected(text))
     }
 }
 
@@ -334,7 +392,9 @@ pub struct PushService {
     client: Mutex<Option<reqwest::blocking::Client>>,
     /// Router identity used to sign gateway requests; set in `start` from the tunnel service.
     signer: Mutex<Option<Arc<openu60_tunnel::Identity>>>,
-    gateway: Option<String>,
+    gateways: Vec<String>,
+    /// Index of the gateway to try first: the last one that answered.
+    gw_preferred: std::sync::atomic::AtomicUsize,
     gw_client: Mutex<Option<reqwest::blocking::Client>>,
     at_port: AtPort,
     /// Unix seconds of each device's last call-status poll: a device that is open and polling
@@ -375,7 +435,8 @@ impl PushService {
             jwt: Mutex::new(None),
             client: Mutex::new(None),
             signer: Mutex::new(None),
-            gateway: gateway_url(),
+            gateways: gateway_urls(),
+            gw_preferred: std::sync::atomic::AtomicUsize::new(0),
             gw_client: Mutex::new(None),
             at_port: AtPort::new(),
             polls: Mutex::new(std::collections::HashMap::new()),
@@ -401,11 +462,11 @@ impl PushService {
     /// Pushes go to Apple directly with the local key unless told to use the gateway.
     fn direct(&self) -> Option<&Provider> {
         let forced = std::env::var("ZTE_AGENT_PUSH_VIA").map(|v| v == "gateway").unwrap_or(false);
-        if forced && self.gateway.is_some() { None } else { self.provider.as_ref() }
+        if forced && !self.gateways.is_empty() { None } else { self.provider.as_ref() }
     }
 
     fn via_gateway(&self) -> bool {
-        self.direct().is_none() && self.gateway.is_some() && self.signer.lock().unwrap().is_some()
+        self.direct().is_none() && !self.gateways.is_empty() && self.signer.lock().unwrap().is_some()
     }
 
     fn can_push(&self) -> bool {
@@ -655,6 +716,10 @@ impl PushService {
         crate::system::spawn_named("push-sms", move || me.sms_loop(sms_events));
         let me = Arc::clone(self);
         crate::system::spawn_named("push-calls", move || me.call_loop(state));
+        if self.via_gateway() && self.gateways.len() > 1 {
+            let me = Arc::clone(self);
+            crate::system::spawn_named("push-gateways", move || me.gateway_check_loop());
+        }
     }
 
     fn sms_loop(&self, rx: mpsc::Receiver<Value>) {
@@ -967,38 +1032,76 @@ impl PushService {
         classify(status, &reason)
     }
 
-    /// Signs the request with the router's identity and hands it to the push gateway, which
-    /// answers with Apple's status and reason.
+    fn gateway_client(&self) -> Result<reqwest::blocking::Client, String> {
+        let mut slot = self.gw_client.lock().unwrap();
+        if let Some(c) = slot.as_ref() {
+            return Ok(c.clone());
+        }
+        let c = reqwest::blocking::Client::builder()
+            .https_only(true)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| format!("http client: {e}"))?;
+        *slot = Some(c.clone());
+        Ok(c)
+    }
+
+    fn prefer_gateway(&self, index: usize, why: &str) {
+        use std::sync::atomic::Ordering;
+        if self.gw_preferred.swap(index, Ordering::Relaxed) != index {
+            eprintln!("[push] now using gateway {} ({why})", gateway_host(&self.gateways[index]));
+        }
+    }
+
+    /// Signs the request with the router's identity and hands it to a push gateway, which
+    /// answers with Apple's status and reason. The gateway that answered last goes first; the
+    /// next one is tried only when this one certainly did not send the push.
     #[allow(clippy::too_many_arguments)]
     fn send_gateway(&self, env: Environment, token: &str, push_type: &str, expiration: Option<u64>, priority: u8, payload: &Value, collapse_id: Option<&str>) -> Outcome {
-        let (Some(url), Some(identity)) = (self.gateway.as_ref(), self.signer.lock().unwrap().clone()) else {
+        let Some(identity) = self.signer.lock().unwrap().clone() else {
             return Outcome::Rejected("push provider disabled".into());
         };
-        let client = {
-            let mut slot = self.gw_client.lock().unwrap();
-            match slot.as_ref() {
-                Some(c) => c.clone(),
-                None => match reqwest::blocking::Client::builder()
-                    .https_only(true)
-                    .no_proxy()
-                    .redirect(reqwest::redirect::Policy::none())
-                    .connect_timeout(Duration::from_secs(5))
-                    .timeout(Duration::from_secs(15))
-                    .build()
-                {
-                    Ok(c) => {
-                        *slot = Some(c.clone());
-                        c
-                    }
-                    Err(e) => return Outcome::Retry(format!("http client: {e}")),
-                },
-            }
+        if self.gateways.is_empty() {
+            return Outcome::Rejected("push provider disabled".into());
+        }
+        let client = match self.gateway_client() {
+            Ok(c) => c,
+            Err(e) => return Outcome::Retry(e),
         };
         let body = json!({
             "env": env.label(), "token": token, "push_type": push_type, "priority": priority,
             "expiration": expiration.unwrap_or(0), "collapse_id": collapse_id, "payload": payload,
         })
         .to_string();
+        let preferred = self.gw_preferred.load(std::sync::atomic::Ordering::Relaxed);
+        let mut last = String::from("no push gateway");
+        for index in gateway_order(self.gateways.len(), preferred) {
+            match Self::hand_to_gateway(&client, &self.gateways[index], &identity, &body) {
+                Handoff::Done(outcome) => {
+                    self.prefer_gateway(index, "it answered");
+                    return outcome;
+                }
+                Handoff::NotTaken(e) => {
+                    eprintln!("[push] gateway {} did not take the push: {e}", gateway_host(&self.gateways[index]));
+                    last = e;
+                }
+                Handoff::Unclear(e) => {
+                    // It may have gone out: sending it again elsewhere could show it twice.
+                    // Start with the other gateway next time.
+                    if self.gateways.len() > 1 {
+                        self.prefer_gateway((index + 1) % self.gateways.len(), "the other one stopped answering");
+                    }
+                    return Outcome::Retry(e);
+                }
+            }
+        }
+        Outcome::Retry(last)
+    }
+
+    fn hand_to_gateway(client: &reqwest::blocking::Client, url: &str, identity: &openu60_tunnel::Identity, body: &str) -> Handoff {
         let ts = now().to_string();
         let digest = hex::encode(ring::digest::digest(&ring::digest::SHA256, body.as_bytes()));
         let sig = identity.sign(format!("openu60-push\n{ts}\n{digest}").as_bytes());
@@ -1008,27 +1111,65 @@ impl PushService {
             .header("x-openu60-key", hex::encode(identity.public))
             .header("x-openu60-time", ts)
             .header("x-openu60-sig", hex::encode(sig))
-            .body(body)
+            .body(body.to_string())
             .send();
         let response = match response {
             Ok(r) => r,
-            Err(e) => return Outcome::Retry(format!("push gateway transport: {e}")),
+            // Could not even connect (no route, refused, name not found): nothing was sent.
+            Err(e) if e.is_connect() => return Handoff::NotTaken(format!("push gateway unreachable: {e}")),
+            Err(e) => return Handoff::Unclear(format!("push gateway transport: {e}")),
         };
         let http = response.status().as_u16();
         let reply: Value = response.json().unwrap_or(Value::Null);
         if http != 200 {
-            let why = reply["error"].as_str().unwrap_or("error").to_string();
-            return if http == 429 || http >= 500 || why == "clock skew" {
-                Outcome::Retry(format!("push gateway {http} {why}"))
-            } else {
-                Outcome::Rejected(format!("push gateway {http} {why}"))
-            };
+            return gateway_refusal(http, reply["error"].as_str().unwrap_or("error"));
         }
         let status = reply["status"].as_u64().unwrap_or(502) as u16;
         if status == 200 {
-            return Outcome::Accepted;
+            return Handoff::Done(Outcome::Accepted);
         }
-        classify(status, reply["reason"].as_str().unwrap_or(""))
+        Handoff::Done(classify(status, reply["reason"].as_str().unwrap_or("")))
+    }
+
+    /// With several gateways: every few minutes, start with the first one that answers and can
+    /// push, so that an incoming call does not first wait on a server this network cannot reach.
+    fn gateway_check_loop(&self) {
+        let Ok(client) = reqwest::blocking::Client::builder()
+            .https_only(true)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(5))
+            .timeout(Duration::from_secs(8))
+            .build()
+        else {
+            return;
+        };
+        std::thread::sleep(Duration::from_secs(40));
+        let mut told_none = false;
+        loop {
+            let answering = self.gateways.iter().position(|url| {
+                let health = format!("{}/healthz", url.trim_end_matches('/').trim_end_matches("/v1/push"));
+                client
+                    .get(&health)
+                    .send()
+                    .ok()
+                    .and_then(|r| r.json::<Value>().ok())
+                    .map(|v| v["push"].as_bool() == Some(true))
+                    .unwrap_or(false)
+            });
+            match answering {
+                Some(index) => {
+                    self.prefer_gateway(index, "first one that answers");
+                    told_none = false;
+                }
+                None if !told_none => {
+                    eprintln!("[push] no push gateway answers right now ({} tried)", self.gateways.len());
+                    told_none = true;
+                }
+                None => {}
+            }
+            std::thread::sleep(GATEWAY_CHECK);
+        }
     }
 }
 
@@ -1048,6 +1189,39 @@ fn classify(status: u16, reason: &str) -> Outcome {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gateway_setting_is_one_url_or_a_list() {
+        assert!(parse_gateways("").is_empty());
+        assert!(parse_gateways("off").is_empty());
+        assert_eq!(parse_gateways("https://a.example/v1/push"), ["https://a.example/v1/push"]);
+        assert_eq!(
+            parse_gateways("https://a.example/v1/push, https://b.example/v1/push https://a.example/v1/push"),
+            ["https://a.example/v1/push", "https://b.example/v1/push"]
+        );
+        assert_eq!(gateway_host("https://b.example/v1/push"), "b.example");
+    }
+
+    #[test]
+    fn the_gateway_that_answered_last_goes_first() {
+        assert_eq!(gateway_order(1, 0), [0]);
+        assert_eq!(gateway_order(2, 0), [0, 1]);
+        assert_eq!(gateway_order(2, 1), [1, 0]);
+        assert_eq!(gateway_order(3, 2), [2, 0, 1]);
+        assert!(gateway_order(0, 0).is_empty());
+    }
+
+    #[test]
+    fn only_a_gateway_that_sent_nothing_is_followed_by_the_next_one() {
+        // No APNs key on that server, or it is broken: it forwarded nothing.
+        assert!(matches!(gateway_refusal(503, "push is not configured on this gateway"), Handoff::NotTaken(_)));
+        assert!(matches!(gateway_refusal(502, "error"), Handoff::NotTaken(_)));
+        // Its own verdict on this router or this request: the other gateway would say the same.
+        assert!(matches!(gateway_refusal(429, "rate limited"), Handoff::Done(Outcome::Retry(_))));
+        assert!(matches!(gateway_refusal(401, "clock skew"), Handoff::Done(Outcome::Retry(_))));
+        assert!(matches!(gateway_refusal(401, "bad signature"), Handoff::Done(Outcome::Rejected(_))));
+        assert!(matches!(gateway_refusal(400, "bad push"), Handoff::Done(Outcome::Rejected(_))));
+    }
 
     #[test]
     fn token_validation() {

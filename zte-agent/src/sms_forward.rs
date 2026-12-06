@@ -1177,7 +1177,7 @@ fn forward_with_retry(
 
 /// Query SMS from both NV and SIM storage, merged and deduplicated by ID.
 /// ZTE firmware bug: mem_store=2 ("all") silently omits SIM messages.
-fn fetch_sms_both_stores(tags: u64, page: u64, count: u64, order: &str) -> Vec<Value> {
+pub(crate) fn fetch_sms_both_stores(tags: u64, page: u64, count: u64, order: &str) -> Vec<Value> {
     let mut all: Vec<Value> = Vec::new();
     let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
 

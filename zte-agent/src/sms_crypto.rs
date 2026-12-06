@@ -130,6 +130,12 @@ pub fn field_encryption_available() -> bool {
     if let Some(v) = *guard {
         return v;
     }
+    // What an earlier send found out beats the guess below.
+    if let Some(v) = std::fs::read_to_string(LEARNED_FORMAT_FILE).ok().and_then(|s| learned_format(&s)) {
+        eprintln!("[sms-crypto] field encryption {} (learned from an earlier send)", if v { "in use" } else { "not in use" });
+        *guard = Some(v);
+        return v;
+    }
     let present = match ubus::call("zwrt_web", "web_crt_get", Some("{}")) {
         Ok(crt) => crt["result"]
             .as_str()
@@ -144,6 +150,30 @@ pub fn field_encryption_available() -> bool {
     );
     *guard = Some(present);
     present
+}
+
+/// Where the format a real send was accepted in is kept, so that the next boot does not
+/// start from the guess again.
+const LEARNED_FORMAT_FILE: &str = "/data/openu60/sms_send_format";
+
+fn learned_format(text: &str) -> Option<bool> {
+    match text.trim() {
+        "encrypted" => Some(true),
+        "plain" => Some(false),
+        _ => None,
+    }
+}
+
+/// Overrides the probe once a real send showed which format this firmware takes.
+pub fn set_field_encryption(present: bool) {
+    let cell = FIELD_ENC.get_or_init(|| Mutex::new(None));
+    *cell.lock().unwrap_or_else(|e| e.into_inner()) = Some(present);
+    let _ = std::fs::create_dir_all("/data/openu60");
+    let _ = std::fs::write(LEARNED_FORMAT_FILE, if present { "encrypted\n" } else { "plain\n" });
+    eprintln!(
+        "[sms-crypto] this firmware took the message with {} fields; sends use that from now on",
+        if present { "encrypted" } else { "plain" }
+    );
 }
 
 /// Decrypt one field. `Ok(None)` means the value was not encrypted (plain text passthrough).
@@ -237,4 +267,17 @@ pub fn encrypt_send_request(body: &mut Value) -> Result<(), String> {
         body[field] = Value::String(encrypt_field(&raw)?);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod learned_format_tests {
+    use super::learned_format;
+
+    #[test]
+    fn the_saved_send_format_is_one_word_and_anything_else_is_ignored() {
+        assert_eq!(learned_format("plain\n"), Some(false));
+        assert_eq!(learned_format("encrypted"), Some(true));
+        assert_eq!(learned_format(""), None);
+        assert_eq!(learned_format("yes"), None);
+    }
 }

@@ -376,6 +376,8 @@ impl Mux {
     async fn session_loop(self: Arc<Self>) {
         let mut stop = self.stop.subscribe();
         let mut backoff = Duration::from_secs(2);
+        // Failed tries in a row, so that a relay this network cannot reach does not fill the log.
+        let mut failures = 0u32;
         loop {
             if *stop.borrow() {
                 return;
@@ -383,7 +385,10 @@ impl Mux {
             let relay_addr = match tokio::net::lookup_host(&self.relay_host).await {
                 Ok(mut it) => it.find(|a| a.is_ipv4()),
                 Err(e) => {
-                    log::warn!("resolve {}: {e}", self.relay_host);
+                    failures += 1;
+                    if worth_a_log_line(failures) {
+                        log::warn!("resolve {}: {e} ({failures} failed tries in a row)", self.relay_host);
+                    }
                     None
                 }
             };
@@ -415,7 +420,10 @@ impl Mux {
                 }
             }
             if !registered {
-                log::warn!("relay {} not answering, retry in {:?}", self.relay_host, backoff);
+                failures += 1;
+                if worth_a_log_line(failures) {
+                    log::warn!("relay {} not answering, retry in {:?} ({failures} failed tries in a row)", self.relay_host, backoff);
+                }
                 tokio::select! {
                     _ = stop.changed() => return,
                     _ = tokio::time::sleep(backoff) => {}
@@ -423,6 +431,10 @@ impl Mux {
                 backoff = (backoff * 2).min(Duration::from_secs(60));
                 continue;
             }
+            if failures >= 3 {
+                log::info!("relay {} answers again after {failures} failed tries", self.relay_host);
+            }
+            failures = 0;
             backoff = Duration::from_secs(2);
             loop {
                 tokio::select! {
@@ -535,5 +547,22 @@ impl AsyncUdpSocket for MuxSocket {
 
     fn may_fragment(&self) -> bool {
         true
+    }
+}
+/// A relay that stays unreachable is retried every minute for as long as the router runs.
+/// The first three failures are logged, then one in sixty (about one line an hour).
+fn worth_a_log_line(failures: u32) -> bool {
+    failures <= 3 || failures % 60 == 0
+}
+
+
+#[cfg(test)]
+mod log_tests {
+    use super::worth_a_log_line;
+
+    #[test]
+    fn an_unreachable_relay_is_logged_three_times_then_once_an_hour() {
+        let logged: Vec<u32> = (1..=200).filter(|n| worth_a_log_line(*n)).collect();
+        assert_eq!(logged, [1, 2, 3, 60, 120, 180]);
     }
 }
