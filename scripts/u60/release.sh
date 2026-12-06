@@ -3,7 +3,7 @@
 #
 #   BUILD=2 VERSION=0.2.0 NOTES=notes.json SIGNING_KEY=key.pem [RELEASE_RELAYS=host:port] \
 #   [RELEASE_PUSH_GATEWAY=https://host] [RELEASE_UPDATE_MIRRORS=https://host/files,...] \
-#   [PUBLISH=1] scripts/u60/release.sh
+#   [RELEASE_PUBLIC_USES_RELAY=1] [PUBLISH=1] scripts/u60/release.sh
 #
 # - Builds the agent twice: channel "public" (no default servers) and, with RELEASE_RELAYS,
 #   channel "relay" (that relay as the default, plus RELEASE_PUSH_GATEWAY as its push gateway so
@@ -13,6 +13,10 @@
 #   channel looks for updates, tried before GitHub; copy dist-release/router/* to each of them
 #   after publishing (files first, manifest.json last). The push gateway can serve them
 #   (PUSHGW_FILES). Mirrors need no trust: the manifest is signed and every file is hashed.
+#   RELEASE_PUBLIC_USES_RELAY=1 (needs RELEASE_RELAYS): one agent for everybody. No "public"
+#   agent is built; the manifest lists the relay agent for both channels, so a router on the
+#   public channel moves to the relay one at its next online update, and every installer
+#   carries it. Without a push gateway a router cannot notify a phone whose app is closed.
 # - Writes dist-release/router/: the files, manifest.json and manifest.json.sig (Ed25519 over
 #   the exact manifest bytes; the agent embeds the public key, see zte-agent/src/update.rs).
 # - Builds the installers around the same agents in dist-release/installer/.
@@ -48,16 +52,19 @@ agent() { # channel target-dir [relays] [push gateway] [update mirrors]
       cargo zigbuild --release --target aarch64-unknown-linux-musl -p zte-agent 2>&1 | grep -E "^error|Finished" )
     [ -x "$2/aarch64-unknown-linux-musl/release/zte-agent" ] || { echo "agent build failed"; exit 1; }
 }
-agent public "$REPO/target-release-public"
-CHANNELS="public"
-if [ -n "${RELEASE_RELAYS:-}" ]; then agent relay "$REPO/target-release-relay" "$RELEASE_RELAYS" "${RELEASE_PUSH_GATEWAY:-}" "${RELEASE_UPDATE_MIRRORS:-}"; CHANNELS="public relay"; fi
+ONE="${RELEASE_PUBLIC_USES_RELAY:-0}"
+if [ "$ONE" = 1 ] && [ -z "${RELEASE_RELAYS:-}" ]; then echo "RELEASE_PUBLIC_USES_RELAY needs RELEASE_RELAYS"; exit 1; fi
+# CHANNELS: the channels in the manifest. BUILT: the agents built for them.
+CHANNELS="public"; BUILT="public"
+[ "$ONE" = 1 ] && BUILT="" || agent public "$REPO/target-release-public"
+if [ -n "${RELEASE_RELAYS:-}" ]; then agent relay "$REPO/target-release-relay" "$RELEASE_RELAYS" "${RELEASE_PUSH_GATEWAY:-}" "${RELEASE_UPDATE_MIRRORS:-}"; CHANNELS="public relay"; BUILT="$BUILT relay"; fi
 echo "== touchscreen program"
 CARGO_TARGET_DIR="$REPO/target-release-public" cargo zigbuild --release --target aarch64-unknown-linux-musl -p openu60-screen --bin openu60-screen 2>&1 | grep -E "^error|Finished"
 
 R="$OUT/router"
 cp "$REPO/target-release-public/aarch64-unknown-linux-musl/release/openu60-screen" "$R/openu60-screen-b$BUILD"
 for f in zte-agent-run.sh wifi_uplink.sh wifi_uplink_dhcp.sh; do cp "$REPO/scripts/u60/device/$f" "$R/${f%.sh}-b$BUILD.sh"; done
-for c in $CHANNELS; do cp "$REPO/target-release-$c/aarch64-unknown-linux-musl/release/zte-agent" "$R/zte-agent-$c-b$BUILD"; done
+for c in $BUILT; do cp "$REPO/target-release-$c/aarch64-unknown-linux-musl/release/zte-agent" "$R/zte-agent-$c-b$BUILD"; done
 # Installs from the router itself (UFI-TOOLS plugin, ssh/adb); fixed name so its URL stays put.
 cp "$REPO/scripts/u60/device/openu60-netinstall.sh" "$R/openu60-netinstall.sh"
 
@@ -67,9 +74,10 @@ for f in "$R"/*; do
 done
 
 echo "== manifest"
-python3 - "$R" "$BUILD" "$VERSION" "$NOTES" "$GH_REPO" "$CHANNELS" <<'EOF'
+python3 - "$R" "$BUILD" "$VERSION" "$NOTES" "$GH_REPO" "$CHANNELS" "$ONE" <<'EOF'
 import hashlib, json, os, sys, datetime
-r, build, version, notes, repo, channels = sys.argv[1:7]
+r, build, version, notes, repo, channels, one = sys.argv[1:8]
+agent_of = lambda c: "relay" if one == "1" else c
 base = os.environ.get("UPDATE_BASE") or f"https://github.com/{repo}/releases/download/router-update"
 def entry(name, file):
     p = os.path.join(r, file)
@@ -78,7 +86,7 @@ shared = [entry("openu60-screen", f"openu60-screen-b{build}")] + [
     entry(f, f"{f[:-3]}-b{build}.sh") for f in ("zte-agent-run.sh", "wifi_uplink.sh", "wifi_uplink_dhcp.sh")]
 m = {"build": int(build), "version": version, "date": datetime.date.today().isoformat(),
      "notes": json.load(open(notes)),
-     "channels": {c: [entry("zte-agent", f"zte-agent-{c}-b{build}")] + shared for c in channels.split()}}
+     "channels": {c: [entry("zte-agent", f"zte-agent-{agent_of(c)}-b{build}")] + shared for c in channels.split()}}
 open(os.path.join(r, "manifest.json"), "w").write(json.dumps(m, ensure_ascii=False, indent=1))
 EOF
 openssl pkeyutl -sign -inkey "$SIGNING_KEY" -rawin -in "$R/manifest.json" -out "$R/manifest.sig.bin"
@@ -102,13 +110,17 @@ installer() { # payload-dir target name
     local ext=""; case "$2" in *windows*) ext=".exe";; esac
     cp "$INST/target-$(basename "$1")/$2/release/openu60-installer$ext" "$OUT/installer/$3$ext"
 }
-payload public "$OUT/payload-public"
+MAIN=public; [ "$ONE" = 1 ] && MAIN=relay
+payload "$MAIN" "$OUT/payload-$MAIN"
 # 32-bit x86: runs on 32- and 64-bit Windows 10/11 and on Windows on ARM (x86 emulation),
 # like the adb.exe it downloads. A 64-bit-only exe shows "This app can't run on your PC" there.
-installer "$OUT/payload-public" i686-pc-windows-gnu OpenU60-Installer-Windows
-installer "$OUT/payload-public" aarch64-apple-darwin OpenU60-Installer-macOS-arm64
-installer "$OUT/payload-public" x86_64-unknown-linux-musl OpenU60-Installer-Linux-x64
-if [[ " $CHANNELS " == *" relay "* ]]; then
+installer "$OUT/payload-$MAIN" i686-pc-windows-gnu OpenU60-Installer-Windows
+installer "$OUT/payload-$MAIN" aarch64-apple-darwin OpenU60-Installer-macOS-arm64
+installer "$OUT/payload-$MAIN" x86_64-unknown-linux-musl OpenU60-Installer-Linux-x64
+if [ "$ONE" = 1 ]; then
+    # Same program under the name older pages link to.
+    cp "$OUT/installer/OpenU60-Installer-Windows.exe" "$OUT/installer/OpenU60-Installer-Windows-relay.exe"
+elif [[ " $CHANNELS " == *" relay "* ]]; then
     payload relay "$OUT/payload-relay"
     installer "$OUT/payload-relay" i686-pc-windows-gnu OpenU60-Installer-Windows-relay
 fi

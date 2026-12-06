@@ -156,8 +156,7 @@
             <ul class="deviceList"><li style="padding:10px;line-height:1.8">
                 <div id="openu60_status">读取中…</div>
                 <div style="margin-top:8px">
-                    <label><input type="radio" name="openu60_channel" value="relay" checked> 带作者的中继（在外面也能用手机连路由器）</label><br>
-                    <label><input type="radio" name="openu60_channel" value="public"> 不带中继（只在家用，或自建中继）</label><br>
+                    <input type="radio" name="openu60_channel" value="relay" checked style="display:none">
                     <label><input type="checkbox" id="openu60_noscreen"> 不装触摸屏程序（已经用了别的屏幕插件时勾选）</label>
                 </div>
                 <div style="margin:8px 0;display:flex;gap:10px;flex-wrap:wrap" id="openu60_actions"></div>

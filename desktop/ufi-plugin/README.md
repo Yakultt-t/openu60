@@ -26,7 +26,7 @@
 
 ```sh
 curl -fsSL -o /tmp/openu60-netinstall.sh https://github.com/Yakultt-t/openu60/releases/download/router-update/openu60-netinstall.sh
-sh /tmp/openu60-netinstall.sh install relay     # 或 public；加 noscreen 不装触摸屏程序
+sh /tmp/openu60-netinstall.sh install relay     # 加 noscreen 不装触摸屏程序
 sh /tmp/openu60-netinstall.sh ota               # 在线更新
 sh /tmp/openu60-netinstall.sh status
 ```

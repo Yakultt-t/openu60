@@ -15,7 +15,7 @@ adb shell 'grep -a "\[call\]" /tmp/zte-agent.log | tail -20'     # [call] hangup
 VoLTE（IMS）没有注册。先确认这张卡在手机上能用 VoLTE 漫游，再看 agent 日志里的 `[ims]` 行。`ims_guard` 会自动打开被运营商配置关掉的 IMS 注册，手动检查方法见 [china-sim.md](china-sim.md)。
 
 **App 被关掉后来电不响。**
-需要推送：路由器要么配置了推送网关（`ZTE_AGENT_PUSH_GATEWAY`，公开版本没有默认值），要么装了属于 App 开发者团队的 `.p8` 密钥（见 [install.md](install.md#推送可选)），并且 App 至少打开过一次、上报了 VoIP token。用 `api GET /api/push/status | jq .` 检查：看 `config_error`、`voip_registered`、`devices` 和 `last_error`。
+需要推送：路由器要么配置了推送网关（`ZTE_AGENT_PUSH_GATEWAY`；自己编译的版本没有默认值，Releases 里 0.2.17 起的安装程序和在线更新自带），要么装了属于 App 开发者团队的 `.p8` 密钥（见 [install.md](install.md#推送可选)），并且 App 至少打开过一次、上报了 VoIP token。用 `api GET /api/push/status | jq .` 检查：看 `config_error`、`voip_registered`、`devices` 和 `last_error`。
 
 **远程通话断断续续，或越聊延迟越大。**
 看通话界面计时器下面的诊断行（lost、drop、buf、线路、RTT），再在“随时随地访问”里点“测试通话音频链路”。走中继时，延迟取决于中继离你多远；家里的上游网络如果就是这台 U60 本身，打洞必然失败，只能走中继。可以自建一个近一点的中继（[remote-access.md](remote-access.md)）。调优细节见 [call-audio.md](call-audio.md)。

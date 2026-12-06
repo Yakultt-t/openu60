@@ -55,7 +55,7 @@ OpenU60 让中国手机卡常驻在中兴 U60 Pro 里。路由器上运行一个
 
 **远程访问（`tunnel/`、`relay/`，需自建）**
 
-人不在路由器旁边时，手机通过端到端加密的 QUIC 隧道访问路由器：能打洞就直连，打不通就经中继转发，中继看不到内容。**本仓库不带任何默认服务器**，想用远程访问就自己部署一个中继（一台最便宜的 VPS 就够），见[远程访问与中继](docs/openu60/remote-access.md)。
+人不在路由器旁边时，手机通过端到端加密的 QUIC 隧道访问路由器：能打洞就直连，打不通就经中继转发，中继看不到内容。**源码里不带任何默认服务器**：自己编译的版本想用远程访问，就自己部署一个中继（一台最便宜的 VPS 就够），见[远程访问与中继](docs/openu60/remote-access.md)。Releases 里的安装程序和在线更新默认用作者的中继和推送网关，见下面「下载安装程序」。
 
 ## 手机 App
 
@@ -86,8 +86,7 @@ OpenU60 让中国手机卡常驻在中兴 U60 Pro 里。路由器上运行一个
 
 | 系统 | 文件 |
 |---|---|
-| Windows 10/11，想在外面也能用手机连路由器 | `OpenU60-Installer-Windows-relay.exe`（带作者的中继，见下） |
-| Windows 10/11，只在家里用或自建中继 | `OpenU60-Installer-Windows.exe` |
+| Windows 10/11 | `OpenU60-Installer-Windows.exe` |
 | Mac（Apple 芯片：M1 及以后） | `OpenU60-Installer-macOS-arm64.zip` |
 | Linux（x86-64） | `OpenU60-Installer-Linux-x64` |
 
@@ -122,13 +121,14 @@ OpenU60 让中国手机卡常驻在中兴 U60 Pro 里。路由器上运行一个
 
 也可以不进菜单，直接带参数运行：`enable-adb`、`status`、`backup [目录]`、`backup-full [目录]`、`install [--new-password]`、`uninstall`、`usb-normal [路由器地址]`。源码在 [`desktop/openu60-installer/`](desktop/openu60-installer/)，`build_release.sh` 可以自己构建同样的文件。
 
-**两个 Windows 版本的区别只在远程访问和推送：**
+**远程访问和推送（0.2.17 起所有安装程序都一样）：**
 
-- `-relay` 版默认用作者自己架设的中继和推送网关：
+- 安装程序里的路由器软件默认用作者自己架设的中继和推送网关：
   - 人在外面时手机也能连上路由器，不用自己买服务器。连接是端到端加密的，中继只转发看不懂的数据。
   - 手机 App 被关掉时，来电、短信等通知也能推送到手机。推送网关把通知交给 Apple 发出，所以通知的内容（短信发件人和正文、来电号码）会经过这台网关；网关不保存这些内容。
   - 这是作者个人免费提供的，不保证一直可用，也可能随时调整；之后在手机 App 里也可以改成自己的中继。
-- 不带后缀的版本（以及 Mac、Linux 版）**不带任何默认中继和推送服务器**，和自己编译的一样：在家里局域网直接用；在外面远程访问要自己部署中继，App 关掉后的推送要自己部署推送网关，见[远程访问与中继](docs/openu60/remote-access.md)。
+- 0.2.16 及更早的版本里，只有 `-relay` 的 Windows 安装程序带这些默认服务器，其他安装程序装出来的路由器 App 一关就收不到来电和短信通知。这类路由器在 App 里在线更新到 0.2.17 就会换成带推送的版本，不用重装。`OpenU60-Installer-Windows-relay.exe` 现在和 `OpenU60-Installer-Windows.exe` 是同一个程序，留着只是为了旧链接还能用。
+- 不想用作者的服务器：自己编译（源码不带任何默认服务器），再部署自己的中继和推送网关，见[远程访问与中继](docs/openu60/remote-access.md)。
 
 ## 安装方法一：U60 刷机助手（推荐）
 
@@ -302,7 +302,7 @@ adb shell "sed -n \"s/^export ZTE_AGENT_PASSWORD='\(.*\)'$/\1/p\" /data/local/tm
 | 推送网关（可选） | `cargo build --release -p openu60-pushgw`，配置见 `pushgw/src/main.rs` 开头的说明 |
 | 测试 | `cargo test -p openu60-tunnel --features mdns`（隧道的进程内端到端测试） |
 
-**自己的默认中继和推送网关**：公开版本不带任何默认服务器。想让自己编译的 agent 默认就用你的中继和推送网关，在 `~/u60/config.env`（脚本会自动读取，不要提交到仓库）里写：
+**自己的默认中继和推送网关**：源码不带任何默认服务器。想让自己编译的 agent 默认就用你的中继和推送网关，在 `~/u60/config.env`（脚本会自动读取，不要提交到仓库）里写：
 
 ```bash
 export OPENU60_DEFAULT_RELAYS=relay.example.com:443            # 多个用逗号分隔
