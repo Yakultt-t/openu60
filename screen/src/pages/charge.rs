@@ -2,7 +2,7 @@
 
 use super::{button, header, switch_row, Action, Hits};
 use crate::gfx::{palette, Align, Canvas, FontId, Rgba};
-use crate::model::Status;
+use crate::model::{BatteryLook, Status};
 
 pub fn draw(c: &mut Canvas, s: &Status, page: usize, pages: usize) -> Hits {
     super::status_bar(c, s, true);
@@ -15,22 +15,36 @@ pub fn draw(c: &mut Canvas, s: &Status, page: usize, pages: usize) -> Hits {
     c.glass(x, y, w, 96.0, 18.0);
     let a = c.text(FontId::Digits, &s.battery.to_string(), x + 14.0, y + 52.0, 40.0, palette::WHITE, Align::Left);
     c.text(FontId::Sans, "%", x + 18.0 + a, y + 52.0, 12.0, palette::DIM, Align::Left);
-    let state = if s.charging {
-        "正在充电"
-    } else if s.powerbank {
+    let look = s.battery_look();
+    let state = match look {
+        BatteryLook::Bypass => "直供电中 · 电池不充不放",
+        BatteryLook::Slow => "慢速充电",
+        BatteryLook::Charging => "正在充电",
         // The USB-C port is giving power out, so a cable to a computer does not charge.
-        "反向供电中 · 不会充电"
-    } else if s.charger_connected && s.charge_limit_enabled && s.battery as u32 >= s.charge_limit.saturating_sub(5) {
-        "已到上限 · 用充电器的电"
-    } else if s.charger_connected {
-        "已接电源"
-    } else {
-        "未接电源"
+        BatteryLook::Idle if s.powerbank => "反向供电中 · 不会充电",
+        BatteryLook::Idle if s.charger_connected => "已接电源",
+        BatteryLook::Idle => "未接电源",
     };
-    c.text(FontId::Sans, state, x + w - 14.0, y + 28.0, 12.0, if s.charging { palette::GREEN } else { palette::DIM }, Align::Right);
+    let state_col = match look {
+        BatteryLook::Bypass | BatteryLook::Charging => palette::SKY,
+        BatteryLook::Slow => palette::AMBER,
+        BatteryLook::Idle => palette::DIM,
+    };
+    let tw = c.text(FontId::Sans, state, x + w - 14.0, y + 28.0, 12.0, state_col, Align::Right);
+    match look {
+        BatteryLook::Bypass => super::shield_mark(c, x + w - 24.0 - tw, y + 23.5, 6.0),
+        BatteryLook::Charging | BatteryLook::Slow => super::bolt_mark(c, x + w - 23.0 - tw, y + 23.5, 6.0),
+        BatteryLook::Idle => {}
+    }
     let detail = format!("{:.1} W · {:.0}°C", s.battery_watts, s.battery_temp_c);
     c.text(FontId::Sans, &detail, x + w - 14.0, y + 50.0, 11.0, palette::DIM, Align::Right);
-    let col = if s.battery <= 15 { palette::RED } else if s.battery <= 30 { palette::AMBER } else { palette::GREEN };
+    let col = match look {
+        BatteryLook::Bypass | BatteryLook::Charging => palette::SKY,
+        BatteryLook::Slow => palette::AMBER,
+        BatteryLook::Idle if s.battery <= 15 => palette::RED,
+        BatteryLook::Idle if s.battery <= 30 => palette::AMBER,
+        BatteryLook::Idle => palette::GREEN,
+    };
     c.level_bar(x + 14.0, y + 68.0, w - 28.0, 12.0, s.battery as f32 / 100.0, col);
 
     // Charge limit = "direct supply": stop at the limit and run from the charger.

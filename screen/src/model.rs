@@ -1,5 +1,18 @@
 //! What the screen shows, filled from zte-agent (or mock data in previews).
 
+/// How the battery is drawn in the status bar.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BatteryLook {
+    /// On battery.
+    Idle,
+    /// Charging from a normal charger: blue.
+    Charging,
+    /// Charging from a weak source: amber.
+    Slow,
+    /// At the limit, running from the charger: blue with a shield.
+    Bypass,
+}
+
 #[derive(Clone, Default)]
 pub struct Status {
     pub hour: u32,
@@ -56,6 +69,10 @@ pub struct Status {
     pub charge_limit: u32,
     pub powerbank: bool,
     pub charger_connected: bool,
+    /// Held at the charge limit on external power: the charger runs the router, the battery rests.
+    pub bypass: bool,
+    /// Charging from a weak source (a computer's USB port, a 5 V / 1 A adapter).
+    pub slow_charge: bool,
     /// The firmware's USB mode: "user" (network sharing), "debug" (ADB) or "charging".
     pub usb_mode: String,
     /// Whether a USB cable is in (Type-C CC detected); None until the first reading.
@@ -144,6 +161,18 @@ pub struct Call {
 }
 
 impl Status {
+    pub fn battery_look(&self) -> BatteryLook {
+        if self.bypass {
+            BatteryLook::Bypass
+        } else if self.charging && self.slow_charge {
+            BatteryLook::Slow
+        } else if self.charging {
+            BatteryLook::Charging
+        } else {
+            BatteryLook::Idle
+        }
+    }
+
     pub fn mock() -> Self {
         let down: Vec<f32> = (0..60)
             .map(|i| {
@@ -206,6 +235,8 @@ impl Status {
             charge_limit: 80,
             powerbank: false,
             charger_connected: false,
+            bypass: false,
+            slow_charge: false,
             usb_mode: "user".into(),
             usb_cable: None,
             usb_prompt: None,

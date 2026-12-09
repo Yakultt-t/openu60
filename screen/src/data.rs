@@ -403,6 +403,10 @@ fn run(status: Arc<Mutex<Status>>) {
                 update.push(Box::new(move |s: &mut Status| {
                     s.charge_limit_enabled = cc["charge_limit_enabled"].as_bool().unwrap_or(false);
                     s.charge_limit = num(&cc["charge_limit"]).unwrap_or(100.0) as u32;
+                    s.bypass = cc["bypass"].as_bool().unwrap_or(false);
+                    // Under 10 W negotiated (a computer port, a 5 V / 1 A adapter) counts as slow.
+                    let max_mw = num(&cc["input_max_mw"]).unwrap_or(0.0);
+                    s.slow_charge = cc["usb_online"].as_bool().unwrap_or(false) && max_mw > 0.0 && max_mw < 10_000.0;
                 }));
             }
             if let Some(ch) = api.get("/api/device/charger") {

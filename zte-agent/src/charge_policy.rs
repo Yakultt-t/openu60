@@ -62,10 +62,54 @@ enum ChargeAction {
     Keep,
 }
 
+/// Charge-current restriction of the Qualcomm charger driver. With the
+/// restriction on and the current at 0 the charger keeps its input connected
+/// and powers the router, while the battery neither charges nor discharges
+/// (measured on the MU5250: input about 150 mA at idle, battery 0 to -5 mA).
+/// That is the "direct supply" (bypass) state the limit holds the battery in.
+///
+/// The firmware's own `direct_power_supply_mode` is not used for this: above
+/// 80 % it disconnects the input and runs the router from the battery, so the
+/// battery cycled between the limit and the hysteresis floor.
+const RESTRICT_CHG: &str = "/sys/class/qcom-battery/restrict_chg";
+const RESTRICT_CUR: &str = "/sys/class/qcom-battery/restrict_cur";
+/// The driver's value for `restrict_cur` when nothing restricts charging (uA).
+const RESTRICT_CUR_DEFAULT: &str = "1000000";
+
+fn read_trimmed(path: &str) -> Option<String> {
+    fs::read_to_string(path).ok().map(|s| s.trim().to_string())
+}
+
+/// Whether this firmware has the restriction controls. Checked once.
+pub fn bypass_supported() -> bool {
+    static SUPPORTED: OnceLock<bool> = OnceLock::new();
+    *SUPPORTED.get_or_init(|| read_trimmed(RESTRICT_CHG).is_some() && read_trimmed(RESTRICT_CUR).is_some())
+}
+
+/// True while the charge current is restricted to zero (no fork, two sysfs reads).
+pub fn bypass_engaged() -> bool {
+    read_trimmed(RESTRICT_CHG).as_deref() == Some("1") && read_trimmed(RESTRICT_CUR).as_deref() == Some("0")
+}
+
+/// Hold the battery (`hold = true`) or let it charge again. Returns false if
+/// a write failed, so the caller can fall back to the firmware mode.
+fn set_bypass(hold: bool) -> bool {
+    if hold {
+        // Current first: turning the restriction on with the old current
+        // would charge at that current for a moment.
+        fs::write(RESTRICT_CUR, "0").is_ok() && fs::write(RESTRICT_CHG, "1").is_ok()
+    } else {
+        let off = fs::write(RESTRICT_CHG, "0").is_ok();
+        let _ = fs::write(RESTRICT_CUR, RESTRICT_CUR_DEFAULT);
+        off
+    }
+}
+
 impl ChargeLimitEnforcer {
-    /// Check if charging is currently stopped via ubus (ground truth).
-    /// `direct_power_supply_mode: "enable"` = charging STOPPED (inverted naming).
-    fn is_charging_stopped(&self) -> bool {
+    /// The firmware's own stop mode (`direct_power_supply_mode: "enable"`),
+    /// read from ubus. Only the fallback on firmware without the restriction
+    /// controls, and to clear a stop left by an older agent.
+    fn firmware_stop_engaged(&self) -> bool {
         match self.cache.get() {
             Some(cache) => cache.charger_list(Duration::ZERO),
             None => ubus::call("zwrt_bsp.charger", "list", Some("{}")),
@@ -79,13 +123,39 @@ impl ChargeLimitEnforcer {
         .unwrap_or(false)
     }
 
-    /// Set charging state via ubus (inverted: "enable" = stop, "disable" = start)
-    fn set_charging(&self, allow: bool) {
-        let mode = if allow { "disable" } else { "enable" };
+    fn set_firmware_stop(&self, stop: bool) {
+        let mode = if stop { "enable" } else { "disable" };
         let params = format!(r#"{{"direct_power_supply_mode":"{mode}"}}"#);
         let _ = ubus::call("zwrt_bsp.charger", "set", Some(&params));
         if let Some(c) = self.cache.get() {
             c.invalidate(cache::CHARGER);
+        }
+    }
+
+    /// Whether charging is stopped right now (ground truth, not our own memory).
+    pub fn is_charging_stopped(&self) -> bool {
+        if bypass_supported() {
+            bypass_engaged()
+        } else {
+            self.firmware_stop_engaged()
+        }
+    }
+
+    /// Stop (`allow = false`) or resume charging.
+    pub fn set_charging(&self, allow: bool) {
+        if bypass_supported() && set_bypass(!allow) {
+            return;
+        }
+        self.set_firmware_stop(!allow);
+    }
+
+    /// An older agent (or the stock screen) may have left the firmware's stop
+    /// mode on. With the restriction controls in use it would still cut the
+    /// input above 80 %, so turn it off once at start. One fork.
+    fn clear_firmware_stop(&self) {
+        if bypass_supported() && self.firmware_stop_engaged() {
+            self.set_firmware_stop(false);
+            eprintln!("[charge_policy] firmware direct power mode was on, turned off (bypass is used instead)");
         }
     }
 }
@@ -220,7 +290,13 @@ impl ChargeLimitEnforcer {
         // forking ubus every POLL_ACTIVE_SECS until the first event. If the
         // read fails, assume connected so enforcement runs on the next tick;
         // the next real BSP_CHARGER_EVENT corrects it.
+        self.clear_firmware_stop();
         let mut charger_connected = read_charger_connected().unwrap_or(true);
+        // Apply the limit right away: after a restart above the limit the
+        // battery would otherwise charge until the first tick.
+        if charger_connected {
+            self.enforce_if_active();
+        }
         // Delay before the next re-seed while disconnected; adaptive, see
         // DISCONNECTED_RESEED_SECS.
         let mut reseed_secs = DISCONNECTED_RESEED_SECS;
@@ -368,8 +444,14 @@ impl ChargeLimitEnforcer {
         match decide(capacity, discharging, limit, hysteresis, || {
             self.is_charging_stopped()
         }) {
-            ChargeAction::Stop => self.set_charging(false),
-            ChargeAction::Resume => self.set_charging(true),
+            ChargeAction::Stop => {
+                self.set_charging(false);
+                eprintln!("[charge_policy] {capacity}% reached the limit {limit}%: charging stopped, running from the charger");
+            }
+            ChargeAction::Resume => {
+                self.set_charging(true);
+                eprintln!("[charge_policy] {capacity}% at or below {}%: charging resumed", limit.saturating_sub(hysteresis));
+            }
             ChargeAction::Keep => {}
         }
     }

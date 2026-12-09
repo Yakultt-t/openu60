@@ -101,10 +101,13 @@ fn monitor_loop(state: Arc<AppState>) {
                 low_level = 100;
             }
             // Charging finished: was charging, now full or held at the charge limit.
-            if status == "Charging" {
+            // While the limit holds the battery on external power the kernel
+            // still says "Charging"; that is the end of the charge, not a charge.
+            let held = status == "Charging" && crate::charge_policy::bypass_engaged();
+            if status == "Charging" && !held {
                 was_charging = true;
                 charged_sent = false;
-            } else if was_charging && !charged_sent && (status == "Full" || (status == "Not charging" && capacity >= 60.0)) {
+            } else if was_charging && !charged_sent && (held || status == "Full" || (status == "Not charging" && capacity >= 60.0)) {
                 charged_sent = true;
                 was_charging = false;
                 let zh = format!("已充到 {}%。", capacity as i64);

@@ -45,7 +45,7 @@ OpenU60 keeps a Chinese SIM card in a ZTE U60 Pro. An agent runs on the router, 
 
 **Router touchscreen UI (`screen/`)**
 
-A screen program of our own that you can switch to and from the stock UI: a lock screen with clock and live speeds, network status (signal, data usage, connected devices, battery, remote link), internet mode switching (SIM hotspot / Wi-Fi repeater / Wi-Fi client, picking a nearby network on screen), charging settings (charge limit, reverse charging), ad-blocking switch and statistics, a Wi-Fi QR code for connecting a phone, an incoming-call card, and settings for appearance, brightness and screen lock.
+A screen program of our own that you can switch to and from the stock UI: a lock screen with clock and live speeds, network status (signal, data usage, connected devices, battery, remote link), internet mode switching (SIM hotspot / Wi-Fi repeater / Wi-Fi client, picking a nearby network on screen), charging settings (direct power: once the battery reaches the level you set, the charger runs the router and the battery rests; reverse charging), ad-blocking switch and statistics, a Wi-Fi QR code for connecting a phone, an incoming-call card, and settings for appearance, brightness and screen lock.
 
 ![Router touchscreen UI: lock screen, network status, internet mode, charging, ad blocking, pairing, settings, appearance, incoming call](docs/images/screen/overview.png)
 

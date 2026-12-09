@@ -10,7 +10,7 @@ pub mod sms;
 pub mod wifi;
 
 use crate::gfx::{palette, Align, Canvas, FontId, Rgba};
-use crate::model::Status;
+use crate::model::{BatteryLook, Status};
 
 /// Something a tap on the screen asks for.
 #[derive(Clone, Debug, PartialEq)]
@@ -154,7 +154,7 @@ pub fn status_bar(c: &mut Canvas, s: &Status, clock: bool) {
         }
     }
     let mut x = 302.0;
-    battery_icon(c, x - 24.0, y - 10.0, s.battery, s.charging);
+    battery_icon(c, x - 24.0, y - 10.0, s.battery, s.battery_look());
     x -= 30.0;
     if clock && s.battery_pct {
         x -= c.text(FontId::Digits, &format!("{}%", s.battery), x, y + 1.0, 13.0, palette::TEXT, Align::Right) + 8.0;
@@ -210,14 +210,68 @@ pub fn wifi_bars(c: &mut Canvas, x: f32, y: f32, dbm: i32) {
     c.circle(x, y, 1.5, palette::TEXT);
 }
 
-pub fn battery_icon(c: &mut Canvas, x: f32, y: f32, pct: u8, charging: bool) {
-    c.stroke_path(&crate::gfx::rounded_rect(x + 0.5, y + 0.5, 21.0, 11.0, 3.0), Rgba(255, 255, 255, 150), 1.0);
-    c.rrect(x + 22.5, y + 3.5, 2.0, 4.0, 1.0, Rgba(255, 255, 255, 150));
-    let fill = if pct <= 15 { palette::RED } else if charging { palette::GREEN } else { palette::TEXT };
+pub fn battery_icon(c: &mut Canvas, x: f32, y: f32, pct: u8, look: BatteryLook) {
+    let tint = match look {
+        BatteryLook::Charging | BatteryLook::Bypass => Some(palette::SKY),
+        BatteryLook::Slow => Some(palette::AMBER),
+        BatteryLook::Idle => None,
+    };
+    let outline = tint.map(|t| t.alpha(0.9)).unwrap_or(Rgba(255, 255, 255, 150));
+    c.stroke_path(&crate::gfx::rounded_rect(x + 0.5, y + 0.5, 21.0, 11.0, 3.0), outline, 1.0);
+    c.rrect(x + 22.5, y + 3.5, 2.0, 4.0, 1.0, outline);
+    // Low battery stays red unless power is coming in.
+    let fill = tint.unwrap_or(if pct <= 15 { palette::RED } else { palette::TEXT });
     let w = 17.0 * pct.min(100) as f32 / 100.0;
     if w > 0.5 {
         c.rrect(x + 2.5, y + 2.5, w, 7.0, 1.5, fill);
     }
+    let (cx, cy) = (x + 11.0, y + 6.0);
+    match look {
+        BatteryLook::Bypass => shield_mark(c, cx, cy, 4.2),
+        BatteryLook::Charging | BatteryLook::Slow => bolt_mark(c, cx, cy, 4.4),
+        BatteryLook::Idle => {}
+    }
+}
+
+/// White mark with a dark rim so it reads on the fill and on the empty part alike.
+fn mark(c: &mut Canvas, pts: &[(f32, f32)]) {
+    let mut pb = tiny_skia::PathBuilder::new();
+    for (i, (px, py)) in pts.iter().enumerate() {
+        if i == 0 { pb.move_to(*px, *py) } else { pb.line_to(*px, *py) }
+    }
+    pb.close();
+    if let Some(p) = pb.finish() {
+        c.stroke_path(&p, Rgba(10, 16, 28, 220), 1.3);
+        c.fill_path(&p, palette::WHITE);
+    }
+}
+
+/// Shield, `h` is half the height.
+pub fn shield_mark(c: &mut Canvas, cx: f32, cy: f32, h: f32) {
+    let w = h * 0.82;
+    mark(c, &[
+        (cx, cy - h),
+        (cx + w, cy - h * 0.62),
+        (cx + w, cy + h * 0.05),
+        (cx + w * 0.62, cy + h * 0.62),
+        (cx, cy + h),
+        (cx - w * 0.62, cy + h * 0.62),
+        (cx - w, cy + h * 0.05),
+        (cx - w, cy - h * 0.62),
+    ]);
+}
+
+/// Lightning bolt, `h` is half the height.
+pub fn bolt_mark(c: &mut Canvas, cx: f32, cy: f32, h: f32) {
+    let w = h * 0.62;
+    mark(c, &[
+        (cx + w * 0.35, cy - h),
+        (cx - w, cy + h * 0.12),
+        (cx - w * 0.05, cy + h * 0.12),
+        (cx - w * 0.35, cy + h),
+        (cx + w, cy - h * 0.12),
+        (cx + w * 0.05, cy - h * 0.12),
+    ]);
 }
 
 pub fn button(c: &mut Canvas, x: f32, y: f32, w: f32, h: f32, label: &str, fill: Rgba) -> [f32; 4] {

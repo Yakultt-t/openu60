@@ -42,9 +42,63 @@ fn read_thermal_zones(base: &std::path::Path) -> std::io::Result<Vec<Value>> {
 }
 
 
+/// What the charge limit is doing with external power, from sysfs (no fork).
+/// `firmware_stop` is the firmware's own stop mode, used only where the
+/// charge-current restriction does not exist.
+struct PowerState {
+    charging_stopped: bool,
+    bypass_supported: bool,
+    /// Held at the limit on external power: the charger runs the router and
+    /// the battery neither charges nor discharges.
+    bypass: bool,
+    usb_online: bool,
+    /// What the source can deliver (negotiated maximum, not the present draw).
+    input_max_mw: i64,
+    /// Charging from a source under 10 W (a computer port, a weak adapter).
+    slow_charge: bool,
+}
+
+fn power_state(firmware_stop: bool) -> PowerState {
+    let read = |path: &str| fs::read_to_string(path).unwrap_or_default().trim().to_string();
+    let bypass_supported = crate::charge_policy::bypass_supported();
+    let charging_stopped = if bypass_supported {
+        crate::charge_policy::bypass_engaged()
+    } else {
+        firmware_stop
+    };
+    let usb_online = read("/sys/class/power_supply/usb/online") == "1";
+    let micro = |path: &str| read(path).parse::<f64>().unwrap_or(0.0) / 1e6;
+    let input_max_mw = (micro("/sys/class/power_supply/usb/current_max")
+        * micro("/sys/class/power_supply/usb/voltage_max")
+        * 1000.0)
+        .round() as i64;
+    PowerState {
+        charging_stopped,
+        bypass_supported,
+        bypass: bypass_supported && charging_stopped && usb_online,
+        usb_online,
+        input_max_mw,
+        slow_charge: usb_online && !charging_stopped && input_max_mw > 0 && input_max_mw < 10_000,
+    }
+}
+
+fn firmware_stop_of(charger: &Value) -> bool {
+    charger["direct_power_supply_mode"].as_str() == Some("enable")
+}
+
+/// The firmware's charger state plus ours: `charging_stopped`, `bypass` and
+/// `slow_charge`, so one request tells a client what the battery is doing.
 pub fn device_charger(state: &AppState) -> (u16, Value) {
     match state.cache.charger_list(cache::CHARGER_TTL) {
-        Ok(data) => (200, json!({"ok": true, "data": data})),
+        Ok(mut data) => {
+            let p = power_state(firmware_stop_of(&data));
+            if let Some(map) = data.as_object_mut() {
+                map.insert("charging_stopped".into(), json!(p.charging_stopped));
+                map.insert("bypass".into(), json!(p.bypass));
+                map.insert("slow_charge".into(), json!(p.slow_charge));
+            }
+            (200, json!({"ok": true, "data": data}))
+        }
         Err(e) => (503, json!({"ok": false, "error": e})),
     }
 }
@@ -173,16 +227,15 @@ pub fn charge_control_get(state: &AppState) -> (u16, Value) {
         .parse()
         .unwrap_or(0);
 
-    let charging_stopped = state
-        .cache
-        .charger_list(cache::CHARGER_TTL)
-        .ok()
-        .and_then(|v| {
-            v["direct_power_supply_mode"]
-                .as_str()
-                .map(|s| s == "enable")
-        })
-        .unwrap_or(false);
+    // The firmware's stop mode (shared ubus cache) is only read where the
+    // charge-current restriction does not exist.
+    let firmware_stop = !crate::charge_policy::bypass_supported()
+        && state
+            .cache
+            .charger_list(cache::CHARGER_TTL)
+            .map(|v| firmware_stop_of(&v))
+            .unwrap_or(false);
+    let p = power_state(firmware_stop);
 
     let (limit_enabled, limit_pct, hysteresis, manual_override) = state.charge_limit.get();
 
@@ -191,7 +244,12 @@ pub fn charge_control_get(state: &AppState) -> (u16, Value) {
         json!({
             "ok": true,
             "data": {
-                "charging_stopped": charging_stopped,
+                "charging_stopped": p.charging_stopped,
+                "bypass_supported": p.bypass_supported,
+                "bypass": p.bypass,
+                "usb_online": p.usb_online,
+                "input_max_mw": p.input_max_mw,
+                "slow_charge": p.slow_charge,
                 "battery_status": battery_status,
                 "capacity": capacity,
                 "charge_limit_enabled": limit_enabled,
@@ -209,19 +267,11 @@ pub fn charge_control_set(state: &AppState, body: &[u8]) -> (u16, Value) {
         Err(_) => return (400, json!({"ok": false, "error": "invalid JSON"})),
     };
 
-    // Manual charge stop/resume via ubus (inverted: "enable" = stop, "disable" = start)
+    // Manual charge stop/resume, by the same mechanism the limit uses.
     if let Some(stopped) = parsed["charging_stopped"].as_bool() {
-        let mode = if stopped { "enable" } else { "disable" };
-        let params = format!(r#"{{"direct_power_supply_mode":"{mode}"}}"#);
-        let result = ubus::call("zwrt_bsp.charger", "set", Some(&params));
+        state.charge_limit.set_charging(!stopped);
         // The trailing charge_control_get must reflect this write, not the cache.
         state.cache.invalidate(cache::CHARGER);
-        if let Err(e) = result {
-            return (
-                500,
-                json!({"ok": false, "error": format!("charger ubus: {e}")}),
-            );
-        }
         // Set manual override so enforcer doesn't fight the user
         state.charge_limit.set_manual_override(stopped);
     }
