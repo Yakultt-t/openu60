@@ -790,9 +790,9 @@ impl MihomoManager {
                 effective.dns_port
             ));
         }
-        if !controller::proxy_health(effective.mixed_port) {
+        if !network::tcp_port_listening(effective.mixed_port) {
             return Err(format!(
-                "proxy on 127.0.0.1:{} cannot reach the test URL",
+                "proxy listener on 127.0.0.1:{} is not accepting connections",
                 effective.mixed_port
             ));
         }
@@ -1190,41 +1190,81 @@ impl MihomoManager {
 
             if last_health.elapsed() >= Duration::from_secs(30) {
                 last_health = Instant::now();
-                let (running, mode, effective, settings) = {
-                    let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                    (
-                        inner.proc.is_some(),
-                        inner.effective_mode,
-                        inner.last_effective.clone(),
-                        inner.settings.clone(),
-                    )
-                };
-                if running {
-                    if let (Some(mode), Some(effective)) = (mode, effective) {
-                        if mode != Mode::Direct {
-                            if let Err(e) = self.health(&settings, mode, &effective) {
-                                let failures = {
-                                    let mut inner =
-                                        self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                                    inner.health_failures = inner.health_failures.saturating_add(1);
-                                    inner.health_failures
-                                };
-                                eprintln!("[mihomo] health check failed ({failures}/3): {e}");
-                                if failures >= 3 {
-                                    let _ = self.stop_locked();
-                                    self.enter_safe_mode(format!(
-                                        "transparent health check failed: {e}"
-                                    ));
-                                }
-                            } else {
-                                let mut inner =
-                                    self.inner.lock().unwrap_or_else(|e| e.into_inner());
-                                inner.health_failures = 0;
-                            }
-                        }
+                self.check_transparent_health();
+            }
+        }
+    }
+
+    fn check_transparent_health(&self) {
+        let (running, mode, effective, settings) = {
+            let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                inner.proc.is_some(),
+                inner.effective_mode,
+                inner.last_effective.clone(),
+                inner.settings.clone(),
+            )
+        };
+        let (Some(mode), Some(effective)) = (mode, effective) else {
+            return;
+        };
+        if !running || mode == Mode::Direct {
+            return;
+        }
+        match self.health(&settings, mode, &effective) {
+            Ok(()) => {
+                let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                inner.health_failures = 0;
+                if let Some(started) = inner.started_at {
+                    if config::unix_now().saturating_sub(started) >= 300 {
+                        inner.crash_count = 0;
                     }
                 }
             }
+            Err(e) => {
+                let failures = {
+                    let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    inner.health_failures = inner.health_failures.saturating_add(1);
+                    inner.health_failures
+                };
+                eprintln!("[mihomo] health check failed ({failures}/3): {e}");
+                if failures >= 3 {
+                    self.recover_from_health_failure(mode, effective, &settings, &e);
+                }
+            }
+        }
+    }
+
+    fn recover_from_health_failure(
+        &self,
+        mode: Mode,
+        effective: EffectiveConfig,
+        settings: &MihomoSettings,
+        error: &str,
+    ) {
+        eprintln!("[mihomo] local health check failed 3 times, restarting to recover: {error}");
+        self.stop_process_only();
+        self.cleanup_network(mode, Some(effective), settings);
+        let exceeded = {
+            let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            inner.health_failures = 0;
+            inner.crash_count = inner.crash_count.saturating_add(1);
+            if inner.crash_count > 3 {
+                true
+            } else {
+                let delay = 5u64 * 2u64.saturating_pow(inner.crash_count.saturating_sub(1));
+                inner.next_retry_at = Some(config::unix_now() + delay.min(60) as i64);
+                inner.last_error = Some(format!(
+                    "health check failed ({}/3), restarting: {error}",
+                    inner.crash_count
+                ));
+                false
+            }
+        };
+        if exceeded {
+            self.enter_safe_mode(format!(
+                "transparent health check failed repeatedly: {error}"
+            ));
         }
     }
 

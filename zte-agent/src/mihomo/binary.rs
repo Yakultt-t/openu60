@@ -232,6 +232,8 @@ pub fn install_from_path(src: &str, source: &str) -> Result<InstalledBinary, Str
         return Err(format!("binary size {size} is outside the allowed range"));
     }
     validate_elf(src)?;
+    fs::set_permissions(src, fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("chmod {src}: {e}"))?;
     let version = version_of(src)?;
     let sha256 = sha256_file(src)?;
     config::ensure_dirs()?;
