@@ -34,36 +34,6 @@ pub fn version(port: u16, secret: &str) -> Result<String, String> {
     Err("controller /version did not include a version".to_string())
 }
 
-/// Ask mihomo to fetch a tiny URL through its mixed proxy. Two endpoints are
-/// tried because either can be unreachable from a given network even when the
-/// proxy itself is healthy.
-pub fn proxy_health(port: u16) -> bool {
-    let proxy = match ureq::Proxy::new(&format!("http://127.0.0.1:{port}")) {
-        Ok(p) => p,
-        Err(_) => return false,
-    };
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(5)))
-        .proxy(Some(proxy))
-        .build()
-        .into();
-    for url in [
-        "http://www.gstatic.com/generate_204",
-        "http://cp.cloudflare.com/generate_204",
-    ] {
-        match agent.get(url).call() {
-            Ok(response) => {
-                let status = response.status().as_u16();
-                if (200..400).contains(&status) {
-                    return true;
-                }
-            }
-            Err(_) => continue,
-        }
-    }
-    false
-}
-
 /// The controller expects a single URL path segment for a group name, which
 /// may contain spaces, slashes or non-ASCII characters from the YAML.
 pub fn encode_path_segment(value: &str) -> String {

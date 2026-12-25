@@ -1,5 +1,5 @@
 use std::fs;
-use std::net::UdpSocket;
+use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -627,8 +627,14 @@ pub fn dns_health(port: u16) -> bool {
     }
     let resp_id = u16::from_be_bytes([buf[0], buf[1]]);
     let flags = u16::from_be_bytes([buf[2], buf[3]]);
-    let ancount = u16::from_be_bytes([buf[6], buf[7]]);
-    resp_id == id && (flags & 0x8000) != 0 && (flags & 0x000f) == 0 && ancount > 0
+    // Any well-formed DNS response matching our query ID proves mihomo's DNS
+    // listener is alive, even when upstream WAN is offline (e.g. SERVFAIL).
+    resp_id == id && (flags & 0x8000) != 0
+}
+
+pub fn tcp_port_listening(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_secs(1)).is_ok()
 }
 
 pub fn tun_exists() -> bool {
@@ -746,15 +752,23 @@ mod tests {
 
     #[test]
     fn dns_health_query_is_well_formed() {
-        // Just exercise the parser path with a handcrafted response; the
+        // Just exercise the parser path with handcrafted responses; the
         // network path is device-specific.
-        let response = [
+        let ok_response = [
             0x12, 0x34, 0x81, 0x80, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
         ];
-        let id = u16::from_be_bytes([response[0], response[1]]);
-        let flags = u16::from_be_bytes([response[2], response[3]]);
-        let ancount = u16::from_be_bytes([response[6], response[7]]);
+        let id = u16::from_be_bytes([ok_response[0], ok_response[1]]);
+        let flags = u16::from_be_bytes([ok_response[2], ok_response[3]]);
         assert_eq!(id, 0x1234);
-        assert!(flags & 0x8000 != 0 && flags & 0x000f == 0 && ancount > 0);
+        assert!(flags & 0x8000 != 0);
+
+        // SERVFAIL when WAN is offline still proves the local DNS listener is alive.
+        let servfail_response = [
+            0x12, 0x34, 0x81, 0x82, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        ];
+        let sf_id = u16::from_be_bytes([servfail_response[0], servfail_response[1]]);
+        let sf_flags = u16::from_be_bytes([servfail_response[2], servfail_response[3]]);
+        assert_eq!(sf_id, 0x1234);
+        assert!(sf_flags & 0x8000 != 0);
     }
 }
