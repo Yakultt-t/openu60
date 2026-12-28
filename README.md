@@ -18,6 +18,7 @@ OpenU60 让中国手机卡常驻在中兴 U60 Pro 里。路由器上运行一个
 - [手机 App](#手机-app)
 - [支持的硬件和固件](#支持的硬件和固件)
 - [最简单：下载安装程序（Windows / Mac / Linux）](#最简单下载安装程序windows--mac--linux)
+- [大疆 4G 模块（一代，测试版）](#大疆-4g-模块一代测试版)
 - [安装方法一：U60 刷机助手（推荐）](#安装方法一u60-刷机助手推荐)
 - [安装方法二：命令行脚本](#安装方法二命令行脚本)
 - [装好之后怎么用](#装好之后怎么用)
@@ -59,9 +60,9 @@ OpenU60 让中国手机卡常驻在中兴 U60 Pro 里。路由器上运行一个
 
 ## 手机 App
 
-配套的 iPhone App **“U60 助手”不开源**，即将在 App Store 上架。上架后会在这里补上下载链接。
+配套的 iPhone App **“SIM 随行”（SIM Go）不开源**，已在 [App Store](https://apps.apple.com/app/id6831484509) 上架，需要 iOS 26 或更新的系统。
 
-在 App 上架之前，你也可以完全不用 App：
+你也可以完全不用 App：
 
 - 用**路由器自己的触摸屏**切换上网方式、查看状态（见[触摸屏界面](#触摸屏界面)）；
 - 用浏览器打开**网页管理面板**收发短信、拨打电话、管理路由器（见[网页管理面板](#网页管理面板)）；
@@ -130,6 +131,45 @@ OpenU60 让中国手机卡常驻在中兴 U60 Pro 里。路由器上运行一个
 - 0.2.16 及更早的版本里，只有 `-relay` 的 Windows 安装程序带这些默认服务器，其他安装程序装出来的路由器 App 一关就收不到来电和短信通知。这类路由器在 App 里在线更新到 0.2.17 就会换成带推送的版本，不用重装。`OpenU60-Installer-Windows-relay.exe` 现在和 `OpenU60-Installer-Windows.exe` 是同一个程序，留着只是为了旧链接还能用。
 - 不想用作者的服务器：自己编译（源码不带任何默认服务器），再部署自己的中继和推送网关，见[远程访问与中继](docs/openu60/remote-access.md)。
 
+## 大疆 4G 模块（一代，测试版）
+
+没有 U60 Pro，也可以把**大疆一代 4G 模块**（型号 QDC507）插在一台常开的 Linux 电脑或飞牛 NAS 上，用同一个 App 收发短信、接打电话。
+
+> **测试版**：短信和来电提醒已有一位测试者在 Ubuntu 上跑通；**通话声音还没有在真模块上验证过**，飞牛也没有在真机上验证过。不要靠它打紧急电话。这不是大疆的产品，与大疆无关。
+
+**要准备的**
+
+- 大疆 4G 模块一代，插好你本人实名的手机卡，关掉 SIM PIN
+- 64 位 Linux：Ubuntu 22.04 以上、Debian 12 以上、64 位树莓派 OS（bookworm），或飞牛 fnOS。不能是容器或 WSL
+- iPhone 装好 SIM 随行 1.0.57 或更新的版本（目前在 TestFlight 测试）
+
+**安装**：插上模块，在那台机器的终端里运行（飞牛先打开 SSH，再登录进去运行）：
+
+```bash
+curl -fsSL https://github.com/Yakultt-t/openu60/releases/download/simgo-agent/get.sh | sudo bash -s -- --dji
+```
+
+安装程序先检查机器，再显示风险说明，输入“同意”或 `yes` 才会改动模块。装好后终端显示二维码，用 iPhone 相机扫一下就能配对。
+
+**先看清这几条风险**
+
+- 会解开模块的 ADB 锁，**这一步撤不回**。之后谁拿到这块模块插上电脑，都能完全控制它。
+- 模块插回大疆无人机、遥控器或眼镜可能用不了，大疆也可能不给保修。
+- 已知毛病：通话约 1 分钟后，大约每 80 秒，对方有 4 到 8 秒听不到你。
+- 安装时会从开源项目 [MaVo](https://github.com/moluncn/mavo) 下载三个语音文件并核对，它们不是我们做的。
+
+**只要短信和来电提醒**，不改动模块、不解锁：
+
+```bash
+curl -fsSL https://github.com/Yakultt-t/openu60/releases/download/simgo-agent/get.sh | sudo bash
+```
+
+常用命令：`sudo simgo-agent status` 看状态，`sudo simgo-agent pair` 再显示配对码，`sudo simgo-agent uninstall` 卸载。更新就重跑一遍安装命令。
+
+**别的机器**（群晖、OpenWrt 等）目前没有安装包，可以把 [AI skill](https://github.com/Yakultt-t/openu60/releases/download/simgo-agent/simgo-adapter-skill.zip) 交给能在那台机器上运行命令的 AI 助手，让它照着试。
+
+所有文件都在[这个发布页](https://github.com/Yakultt-t/openu60/releases/tag/simgo-agent)，带签名，安装前会自动核对。这里的核心程序 `simgo-agent` 是免费的闭源软件，不包含在本仓库的源码里。同一局域网内免费使用；App 关着时的提醒和不在家时使用需要 Pro。
+
 ## 安装方法一：U60 刷机助手（推荐）
 
 目前还没有打包好的下载版本，需要在 Mac 上从源码构建一次。下面每一步都照着做就行。
@@ -193,7 +233,7 @@ open "build/Build/Products/Release/U60 刷机助手.app"
    - 会生成一个 **U60 助手密码**（也就是 agent 密码，8–64 位，只能用字母、数字和 `-_.`）。安装完成后它**只显示一次**，请复制保存。手机 App、网页管理面板和 HTTP API 都用它登录。
    - 以后更新时，可以勾选“保留现在的 U60 助手密码”，已配对的手机不用重新登录。
 4. **④ 用手机配对**：
-   1. 在 iPhone 上安装 U60 助手 App 并打开（App 即将在 App Store 上架，见[手机 App](#手机-app)）。
+   1. 在 iPhone 上安装 SIM 随行 App 并打开（见[手机 App](#手机-app)）。
    2. 按引导连上路由器的 Wi-Fi（可以扫路由器屏幕上的 Wi-Fi 二维码）。
    3. 输入 U60 助手密码，配对完成后在哪里都能用（在外面使用需要[自建中继](docs/openu60/remote-access.md)）。
 
