@@ -20,6 +20,7 @@ OpenU60 keeps a Chinese SIM card in a ZTE U60 Pro. An agent runs on the router, 
 - [Phone app](#phone-app)
 - [Supported hardware and firmware](#supported-hardware-and-firmware)
 - [Easiest: download the installer (Windows / Mac / Linux)](#easiest-download-the-installer-windows--mac--linux)
+- [DJI 4G module (1st gen, beta)](#dji-4g-module-1st-gen-beta)
 - [Install option 1: U60 Toolkit (recommended)](#install-option-1-u60-toolkit-recommended)
 - [Install option 2: command-line scripts](#install-option-2-command-line-scripts)
 - [Using it](#using-it)
@@ -61,7 +62,7 @@ When you are away from the router, the phone reaches it through an end-to-end en
 
 ## Phone app
 
-The companion iPhone app, **"U60 助手"**, is **not open source** and is coming soon to the App Store. A download link will be added here once it is available.
+The companion iPhone app, **SIM Go**, is **not open source**. It is on the [App Store](https://apps.apple.com/app/id6831484509) and needs iOS 26 or later.
 
 You do not need the app to use OpenU60:
 
@@ -97,6 +98,45 @@ On Windows: the file is not code-signed, so SmartScreen may say "Windows protect
 On a Mac: double-click the downloaded `OpenU60-Installer-macOS-arm64.zip`, then double-click `OpenU60-Installer.command` in the folder it unpacks; it opens in Terminal. The first time macOS blocks it ("Not Opened" / "Apple could not verify"): click Done, open **System Settings > Privacy & Security**, scroll to the bottom, click **Open Anyway** and enter your Mac password. After that a double-click runs it. The program is not signed with a paid Apple certificate, hence that step; to skip System Settings, open Terminal, type `xattr -c ` (with a trailing space), drag `OpenU60-Installer.command` into the window, press Return, then double-click it. Earlier downloads were a bare `OpenU60-Installer-macOS-arm64` file, which TextEdit tries to open on a double-click; use the zip instead, or run `cd ~/Downloads; xattr -c OpenU60-Installer-macOS-arm64; chmod +x OpenU60-Installer-macOS-arm64 && ./OpenU60-Installer-macOS-arm64` in Terminal.
 
 Remote access and push (the same in every installer since 0.2.17): the router software in the installers uses a relay and a push gateway run by the author. The phone can reach the router from anywhere without a server of your own; that traffic is end-to-end encrypted and the relay only forwards it. Calls and SMS also notify the phone while the app is closed: the push gateway hands notifications to Apple, so their content (SMS sender and text, caller number) passes through it, though it keeps none of it. It is a free personal service with no guarantee, and you can point the app at your own relay later. Up to 0.2.16 only the `-relay` Windows installer had these defaults, and routers set up with any other installer got no notifications once the app was closed; such a router moves to the version with push at its next online update to 0.2.17, with no reinstall. `OpenU60-Installer-Windows-relay.exe` is now the same program as `OpenU60-Installer-Windows.exe`, kept so that old links still work. To use none of the author's servers, build from source (which contains no default server) and run your own relay and push gateway ([remote access](docs/openu60/remote-access.md)). Source: [`desktop/openu60-installer/`](desktop/openu60-installer/); `build_release.sh` builds the same files.
+
+## DJI 4G module (1st gen, beta)
+
+Without a U60 Pro, you can plug a **1st-gen DJI 4G module** (model QDC507) into a Linux computer or an fnOS NAS that stays on, and use the same app for its SMS and calls.
+
+> **Beta**: SMS and call alerts have worked for one tester on Ubuntu. **Call sound has not been verified on a real module**, and fnOS has not been verified on a real NAS. Do not rely on it for emergency calls. Not a DJI product, and not affiliated with DJI.
+
+**What you need**
+
+- A 1st-gen DJI 4G module with a SIM card in your own name, SIM PIN off
+- 64-bit Linux: Ubuntu 22.04 or later, Debian 12 or later, 64-bit Raspberry Pi OS (bookworm), or fnOS. Not in a container or WSL
+- SIM Go 1.0.57 or later on an iPhone (currently in TestFlight)
+
+**Install**: plug in the module and run this in that machine's terminal (on fnOS, turn on SSH and sign in first):
+
+```bash
+curl -fsSL https://github.com/Yakultt-t/openu60/releases/download/simgo-agent/get.sh | sudo bash -s -- --dji
+```
+
+The installer checks the machine, then shows the risks (in Chinese), and changes the module only after you type `yes`. When it is done, scan the QR code in the terminal with the iPhone camera to pair.
+
+**Know the risks first**
+
+- It unlocks the module's ADB, and **this cannot be undone**. After that, anyone who plugs the module into a computer has full control of it.
+- The module may no longer work in DJI drones, remotes or goggles, and DJI may refuse warranty.
+- Known problem: from about 1 minute into a call, the other side cannot hear you for 4 to 8 seconds, about every 80 seconds.
+- It downloads three voice files from the open-source project [MaVo](https://github.com/moluncn/mavo) and checks them. They are not ours.
+
+**SMS and call alerts only**, with no change to the module and no unlocking:
+
+```bash
+curl -fsSL https://github.com/Yakultt-t/openu60/releases/download/simgo-agent/get.sh | sudo bash
+```
+
+Useful commands: `sudo simgo-agent status` shows the state, `sudo simgo-agent pair` shows the pairing code again, `sudo simgo-agent uninstall` removes it. To update, run the install command again.
+
+**Other machines** (Synology, OpenWrt and so on) have no package yet. You can give the [AI skill](https://github.com/Yakultt-t/openu60/releases/download/simgo-agent/simgo-adapter-skill.zip) to an AI assistant that can run commands on that machine and let it try.
+
+All files are on [this release page](https://github.com/Yakultt-t/openu60/releases/tag/simgo-agent), signed, and checked before installing. The core program, `simgo-agent`, is free closed-source software and is not part of this repository's source. Use on the same network is free; alerts with the app closed and use away from home need Pro.
 
 ## Install option 1: U60 Toolkit (recommended)
 
@@ -161,7 +201,7 @@ The app is ad-hoc signed, so no Apple developer account is needed. When you copy
    - It creates a **U60 助手 password** (the agent password; 8–64 characters, letters, digits and `-_.` only). It is shown **only once** after installing; copy it somewhere safe. The phone app, the web panel and the HTTP API all log in with it.
    - When updating later, tick 保留现在的 U60 助手密码 (keep the current password) so paired phones stay logged in.
 4. **④ 用手机配对 (pair a phone)**:
-   1. Install the U60 助手 app on the iPhone and open it (coming soon to the App Store, see [Phone app](#phone-app)).
+   1. Install the SIM Go app on the iPhone and open it (see [Phone app](#phone-app)).
    2. Follow the guide to join the router's Wi-Fi (you can scan the Wi-Fi QR code on the router's screen).
    3. Enter the U60 助手 password. Once paired it works from anywhere (away from home it needs [your own relay](docs/openu60/remote-access.md)).
 
