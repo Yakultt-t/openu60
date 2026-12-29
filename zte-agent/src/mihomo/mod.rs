@@ -646,6 +646,16 @@ impl MihomoManager {
             return Err(e);
         }
 
+        if mode == Mode::Tun {
+            if let Err(e) = network::apply_tun_forward() {
+                self.stop_process_only();
+                self.cleanup_network(mode, Some(effective), settings);
+                let _ = fs::remove_file(config::PENDING_PATH);
+                self.set_error(&e);
+                return Err(e);
+            }
+        }
+
         if mode == Mode::Redirect {
             let lans = network::lan_from_settings(settings);
             if let Err(e) = network::apply_redirect(
@@ -1030,6 +1040,9 @@ impl MihomoManager {
         let effective = fs::read_to_string(config::RUNTIME_PATH)
             .ok()
             .and_then(|text| config::effective_from_runtime(&text, settings));
+        if mode == Mode::Tun {
+            let _ = network::apply_tun_forward();
+        }
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         inner.proc = Some(ProcessHandle::Adopted(pid));
         inner.effective_mode = Some(mode);

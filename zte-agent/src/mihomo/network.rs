@@ -641,7 +641,63 @@ pub fn tun_exists() -> bool {
         .unwrap_or(false)
 }
 
+pub fn tun_forward_plan() -> Vec<FirewallCommand> {
+    vec![
+        FirewallCommand::new(
+            "iptables",
+            &["-w", "5", "-t", "filter", "-I", "FORWARD", "1", "-o", TUN_NAME, "-j", "ACCEPT"],
+        ),
+        FirewallCommand::new(
+            "iptables",
+            &["-w", "5", "-t", "filter", "-I", "FORWARD", "1", "-i", TUN_NAME, "-j", "ACCEPT"],
+        ),
+    ]
+}
+
+/// Allow LAN <-> mihomo0 forwarding in fw3's default-DROP FORWARD chain.
+/// Without this, mihomo's nftables auto-redirect intercepts TCP in PREROUTING
+/// (so TCP works), while all LAN UDP (VoWiFi IKEv2/IPsec, QUIC, etc.) routed
+/// via table 2022 hits FORWARD and is rejected.
+pub fn apply_tun_forward() -> Result<(), String> {
+    cleanup_tun_forward();
+    let plan = tun_forward_plan();
+    if let Err(e) = run_plan(&plan) {
+        cleanup_tun_forward();
+        return Err(e);
+    }
+    // IPv6 forwarding is best-effort so IPv6-disabled kernels still succeed.
+    try_run(
+        "ip6tables",
+        &["-w", "5", "-t", "filter", "-I", "FORWARD", "1", "-o", TUN_NAME, "-j", "ACCEPT"],
+    );
+    try_run(
+        "ip6tables",
+        &["-w", "5", "-t", "filter", "-I", "FORWARD", "1", "-i", TUN_NAME, "-j", "ACCEPT"],
+    );
+    Ok(())
+}
+
+pub fn cleanup_tun_forward() {
+    for bin in ["iptables", "ip6tables"] {
+        for flag in ["-o", "-i"] {
+            for _ in 0..8 {
+                let ok = Command::new(bin)
+                    .args(["-w", "5", "-t", "filter", "-D", "FORWARD", flag, TUN_NAME, "-j", "ACCEPT"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if !ok {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 pub fn cleanup_tun(table_index: Option<i32>, rule_index: Option<i32>) {
+    cleanup_tun_forward();
     try_run("ip", &["link", "del", TUN_NAME]);
     if let Some(table) = table_index {
         for _ in 0..8 {
@@ -699,6 +755,10 @@ rm -f /tmp/dnsmasq.d/mihomo.conf
 /etc/init.d/dnsmasq restart 2>/dev/null
 
 ip link del mihomo0 2>/dev/null
+iptables -w 5 -t filter -D FORWARD -o mihomo0 -j ACCEPT 2>/dev/null
+iptables -w 5 -t filter -D FORWARD -i mihomo0 -j ACCEPT 2>/dev/null
+ip6tables -w 5 -t filter -D FORWARD -o mihomo0 -j ACCEPT 2>/dev/null
+ip6tables -w 5 -t filter -D FORWARD -i mihomo0 -j ACCEPT 2>/dev/null
 nft delete table inet mihomo 2>/dev/null
 for T in 2022; do ip rule del table $T 2>/dev/null; done
 rm -f /data/mihomo/state/pending
@@ -742,6 +802,18 @@ mod tests {
         assert!(!plan
             .iter()
             .any(|c| c.args.join(" ").contains("MIHOMO_QUIC")));
+    }
+
+    #[test]
+    fn tun_forward_plan_allows_mihomo0_in_and_out() {
+        let plan = tun_forward_plan();
+        assert_eq!(plan.len(), 2);
+        assert!(plan
+            .iter()
+            .any(|c| c.program == "iptables" && c.args.join(" ").contains("-I FORWARD 1 -o mihomo0 -j ACCEPT")));
+        assert!(plan
+            .iter()
+            .any(|c| c.program == "iptables" && c.args.join(" ").contains("-I FORWARD 1 -i mihomo0 -j ACCEPT")));
     }
 
     #[test]
